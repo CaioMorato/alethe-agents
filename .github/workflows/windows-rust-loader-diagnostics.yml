@@ -1,0 +1,137 @@
+name: Windows Rust loader diagnostics
+
+on:
+  push:
+    branches: ['fix/security-hardening']
+    paths: ['.github/workflows/windows-rust-loader-diagnostics.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-rust-loader-diagnostics
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'CaioMorato/alethe-agents'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24.22.1'
+      - name: Verify and stage the Windows library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'alethe-verified-sherpa'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $asset = 'sherpa-onnx-v1.13.8-win-x64-static-MT-Release-lib.tar.bz2'
+          $file = Join-Path $dir $asset
+          Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$asset" -OutFile $file
+          if ((Get-Item -LiteralPath $file).Length -ne 123206268 -or
+              (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine '56ffcf3c454c1f14f7bc9887286cc8143e7e542dc632804e1c447d5f8d534eaf') {
+            throw 'Native archive integrity check failed.'
+          }
+          "SHERPA_ONNX_ARCHIVE_DIR=$dir" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'alethe-cargo')" >> $env:GITHUB_ENV
+      - name: Audit and install locked Node dependencies without lifecycle scripts
+        shell: pwsh
+        run: |
+          npm audit --package-lock-only --ignore-scripts --audit-level=low
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts
+      - name: Compile frontend
+        run: npm run build
+      - name: Compile locked Windows executable (Debug)
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+      - name: Trace the Rust test executable in Cargo's runtime environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $runner = Join-Path $env:RUNNER_TEMP 'alethe-rust-loader-probe.ps1'
+          if ($runner -match '\s') { throw 'Expected a runner temporary path without whitespace.' }
+          @'
+          param([Parameter(Mandatory=$true)][string]$Executable)
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'CaioMorato/alethe-agents' -or $env:GITHUB_REF -ne 'refs/heads/fix/security-hardening') {
+            throw 'Use only to list tests on a hosted Windows diagnostic job.'
+          }
+          $exe = Get-Item -LiteralPath $Executable
+          if ($exe.Name -notmatch '^alethe_lib-[0-9a-f]+\.exe$') { throw 'Unexpected test image.' }
+          $group = 'AletheLoaderProbe-' + [guid]::NewGuid()
+          $p = $null
+          $debug = $null
+          try {
+            New-NetFirewallRule -DisplayName $group -Group $group -Direction Outbound -Action Block -Program $exe.FullName -Profile Any | Out-Null
+            $p = Start-Process -FilePath $exe.FullName -ArgumentList '--list' -NoNewWindow -PassThru
+            if (-not $p.WaitForExit(30000)) {
+              & taskkill.exe /PID $p.Id /T /F
+              throw 'Test enumeration timed out.'
+            }
+            $exit = $p.ExitCode
+            Write-Host ('PROBE_STATUS {0} 0x{1:X8}' -f $env:ALETHE_LOADER_VARIANT, $exit)
+            if ($exit -eq -1073741511) {
+              $root = Join-Path ([System.Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\Debuggers\x64'
+              $cdb = Join-Path $root 'cdb.exe'
+              $gflags = Join-Path $root 'gflags.exe'
+              if ((Test-Path -LiteralPath $cdb) -and (Test-Path -LiteralPath $gflags)) {
+                $log = Join-Path $env:RUNNER_TEMP ('loader-' + $env:ALETHE_LOADER_VARIANT + '.log')
+                & $gflags /i $exe.Name +sls
+                if ($LASTEXITCODE -ne 0) { throw 'Could not enable image-specific loader diagnostics.' }
+                try {
+                  # Use only local symbols. Do not contact a symbol server.
+                  $env:_NT_SYMBOL_PATH = $env:RUNNER_TEMP
+                  Remove-Item Env:_NT_ALT_SYMBOL_PATH -ErrorAction SilentlyContinue
+                  $arguments = '-g -G -logo "{0}" "{1}" --list' -f $log, $exe.FullName
+                  $debug = Start-Process -FilePath $cdb -ArgumentList $arguments -NoNewWindow -PassThru
+                  if (-not $debug.WaitForExit(60000)) { & taskkill.exe /PID $debug.Id /T /F }
+                  if (Test-Path -LiteralPath $log) {
+                    Write-Host 'Relevant Windows loader diagnostics:'
+                    $hits = Select-String -LiteralPath $log -Pattern 'c0000139|ENTRYPOINT|LdrpSnapThunk.*ERROR|Ldrp.*(could not|not found|unable|failed)' -Context 2,2
+                    if ($hits) { $hits | Select-Object -Last 35 | Out-String -Width 350 | Write-Host }
+                    else { Get-Content -LiteralPath $log -Tail 55 }
+                  }
+                } finally {
+                  & $gflags /i $exe.Name -sls
+                }
+              } else {
+                Write-Warning 'CDB or GFlags not found in the hosted SDK.'
+                $vswhere = Join-Path ([System.Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+                $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+                if ($vs) {
+                  $dumpbin = Get-ChildItem -Path (Join-Path $vs 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe') | Sort-Object FullName -Descending | Select-Object -First 1
+                  if ($dumpbin) { & $dumpbin.FullName /imports $exe.FullName }
+                }
+              }
+            }
+            exit $exit
+          } finally {
+            foreach ($child in @($debug, $p)) {
+              if ($child -and -not $child.HasExited) { & taskkill.exe /PID $child.Id /T /F }
+            }
+            Remove-NetFirewallRule -Group $group -ErrorAction SilentlyContinue
+          }
+          '@ | Set-Content -LiteralPath $runner -Encoding utf8
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER = "pwsh -NoLogo -NoProfile -NonInteractive -File $runner"
+          $env:ALETHE_LOADER_VARIANT = 'original'
+          cargo test --locked --lib --manifest-path src-tauri/Cargo.toml -- --list
+          $original = $LASTEXITCODE
+          $env:ALETHE_LOADER_VARIANT = 'matching-app-feature'
+          cargo test --locked --lib --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml -- --list
+          $matching = $LASTEXITCODE
+          "Enumeration only; no test methods or installer were run. Original Cargo status: $original. With app feature: $matching." >> $env:GITHUB_STEP_SUMMARY
+          Write-Host "DIAGNOSTIC_RESULT original=$original matching_app_feature=$matching"
+          if ($original -ne 0 -or $matching -ne 0) { exit 1 }
