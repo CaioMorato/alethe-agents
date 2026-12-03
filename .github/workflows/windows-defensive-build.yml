@@ -62,4 +62,51 @@ jobs:
             throw 'Expected executable not found.'
           }
           "Build commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
-          "Compilation only. No application startup, WebView2 isolation certification, or installer was attempted." >> $env:GITHUB_STEP_SUMMARY
+          "Compilation passed. No installer was generated. Startup is checked separately below." >> $env:GITHUB_STEP_SUMMARY
+      - name: Launch Alethe in the disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'debug/alethe.exe'
+          if (-not [Environment]::UserInteractive) {
+            throw 'No interactive Windows session. GUI startup cannot be verified on this runner.'
+          }
+          $webviewBins = @(
+            foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)) {
+              if ($root) {
+                Get-ChildItem -Path (Join-Path $root 'Microsoft\EdgeWebView\Application\*\msedgewebview2.exe') -File -ErrorAction SilentlyContinue
+              }
+            }
+          ) | Select-Object -ExpandProperty FullName -Unique
+          if (-not $webviewBins) { throw 'Unable to locate the installed WebView2 executable for the network block.' }
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP ('alethe-webview-' + [guid]::NewGuid())
+          $ruleGroup = 'AletheSmoke-' + [guid]::NewGuid()
+          $process = $null
+          try {
+            foreach ($program in (@($exe) + @($webviewBins))) {
+              New-NetFirewallRule -DisplayName $ruleGroup -Group $ruleGroup -Direction Outbound -Action Block -Program $program -Profile Any | Out-Null
+            }
+            $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group $ruleGroup | Where-Object { $_.Action -eq 'Block' -and $_.Enabled -eq 'True' })
+            if ($active.Count -ne (1 + @($webviewBins).Count)) { throw 'Expected outbound program blocks to be active.' }
+            $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
+            $deadline = [DateTime]::UtcNow.AddSeconds(60)
+            do {
+              Start-Sleep -Seconds 2
+              $process.Refresh()
+              if ($process.HasExited) { throw "Alethe closed before the GUI check (exit $($process.ExitCode))." }
+              $webviews = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe' AND ParentProcessId = $($process.Id)")
+              if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.Responding -and $webviews.Count -gt 0) {
+                break
+              }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($process.MainWindowHandle -eq [IntPtr]::Zero -or -not $process.Responding -or $webviews.Count -eq 0) {
+              throw 'A responsive Alethe window and its own WebView2 child were not both observed.'
+            }
+            'Observed a responsive Alethe window and its own WebView2 process.' >> $env:GITHUB_STEP_SUMMARY
+            'Startup check only; does not validate plugin isolation or installer safety.' >> $env:GITHUB_STEP_SUMMARY
+          } finally {
+            if ($process -and -not $process.HasExited) {
+              & taskkill.exe /PID $process.Id /T /F | Out-Null
+            }
+            Remove-NetFirewallRule -Group $ruleGroup -ErrorAction SilentlyContinue
+          }
