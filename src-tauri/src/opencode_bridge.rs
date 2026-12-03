@@ -61,6 +61,11 @@ fn plugin_dir() -> Option<PathBuf> {
 }
 
 pub fn ensure_installed() {
+    #[cfg(debug_assertions)]
+    if !matches!(crate::paths::isolated_e2e_root(), Ok(None)) {
+        return;
+    }
+
     let Some(dir) = plugin_dir() else {
         eprintln!("[opencode_bridge] não foi possível resolver o diretório home");
         return;

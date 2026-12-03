@@ -37,7 +37,7 @@ export const config: Options.Testrunner & Capabilities.WithRequestedTestrunnerCa
       stop = await startNativeDriver({
         ALETHE_E2E: '1',
         ALETHE_APP_DATA_DIR: profile,
-        WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'),
+        // The Microsoft driver owns its temporary WebView2 profile.
       })
     } catch (error) {
       rmSync(profile, { recursive: true, force: true })
