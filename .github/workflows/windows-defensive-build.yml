@@ -3,7 +3,7 @@ name: Windows defensive build
 on:
   push:
     branches: ['fix/security-hardening']
-    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs', 'e2e/permission-smoke.wdio.conf.ts', 'e2e/specs/plugin-permission-smoke.spec.ts', 'e2e/fixtures/permission-smoke/**', 'e2e/support/nativeDriver.ts']
+    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs', 'e2e/permission-smoke.wdio.conf.ts', 'e2e/specs/plugin-permission-smoke.spec.ts', 'e2e/fixtures/permission-smoke/**', 'e2e/support/nativeDriver.ts', 'scripts/check-plugin-permissions-ci.mjs']
 
 permissions:
   contents: read
@@ -112,42 +112,51 @@ jobs:
             }
             Remove-NetFirewallRule -Group $ruleGroup -ErrorAction SilentlyContinue
           }
-      - name: Install the pinned Tauri driver and verify the Microsoft driver
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:RUNNER_TEMP 'alethe-windows-driver'
-          New-Item -ItemType Directory -Path $dir | Out-Null
-          $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          $keys = @(
-            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
-            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client",
-            "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client"
-          )
-          $version = $keys |
-            ForEach-Object { if (Test-Path $_) { Get-ItemPropertyValue -Path $_ -Name pv -ErrorAction SilentlyContinue } } |
-            Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -ne '0.0.0.0' } |
-            Select-Object -First 1
-          if (-not $version) { throw 'No valid Microsoft WebView2 Runtime version found.' }
-          $zip = Join-Path $dir 'edgedriver.zip'
-          Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile $zip
-          Expand-Archive -LiteralPath $zip -DestinationPath $dir
-          $driver = Join-Path $dir 'msedgedriver.exe'
-          $signature = Get-AuthenticodeSignature -FilePath $driver
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
-            throw 'The downloaded Edge driver did not have a valid Microsoft Authenticode signature.'
-          }
-          $driverVersion = & $driver --version
-          if ($LASTEXITCODE -ne 0 -or $driverVersion -notmatch [regex]::Escape($version)) { throw 'Driver version did not match WebView2.' }
-          cargo install tauri-driver --locked --version 2.2.0 --root $dir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dir >> $env:GITHUB_PATH
-          "ALETHE_TAURI_DRIVER=$(Join-Path $dir 'bin\tauri-driver.exe')" >> $env:GITHUB_ENV
       - name: Verify ordinary plugin permissions and revocation on Windows WebView2
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          npx --no-install wdio run e2e/permission-smoke.wdio.conf.ts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          'Plugin smoke passed: own storage and declared ping, no undeclared workspace access, and revocation on disable.' >> $env:GITHUB_STEP_SUMMARY
-          'Scope: ordinary permission flow only, not full sandbox assurance or installer validation.' >> $env:GITHUB_STEP_SUMMARY
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'debug/alethe.exe'
+          $env:ALETHE_E2E = '1'
+          $env:ALETHE_APP_DATA_DIR = Join-Path $env:RUNNER_TEMP ('alethe-plugin-smoke-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $env:ALETHE_APP_DATA_DIR | Out-Null
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:ALETHE_APP_DATA_DIR 'webview'
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          try {
+            $listener.Start()
+            $port = $listener.LocalEndpoint.Port
+          } finally {
+            $listener.Stop()
+          }
+          $env:ALETHE_CDP_PORT = "$port"
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
+          $process = $null
+          try {
+            node --check scripts/check-plugin-permissions-ci.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+              if ($process.HasExited) { throw 'Alethe exited before its debugger became ready.' }
+              $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+              if ($listeners.Count) { break }
+              Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (-not ($listeners | Where-Object LocalAddress -eq '127.0.0.1')) { throw 'No IPv4 loopback WebView2 debugger appeared.' }
+            foreach ($socket in $listeners) {
+              if ($socket.LocalAddress -notin @('127.0.0.1', '::1')) { throw 'Debugger is not restricted to loopback.' }
+              $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($socket.OwningProcess)"
+              if ($owner.Name -ne 'msedgewebview2.exe' -or $owner.ParentProcessId -ne $process.Id) {
+                throw 'Debugger is not owned by this Alethe instance.'
+              }
+            }
+            node scripts/check-plugin-permissions-ci.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            'Plugin smoke passed: own storage and declared ping, no undeclared workspace access, and revocation on disable.' >> $env:GITHUB_STEP_SUMMARY
+            'Scope: ordinary permission flow only, not full sandbox assurance or installer validation.' >> $env:GITHUB_STEP_SUMMARY
+          } finally {
+            if ($process -and -not $process.HasExited) {
+              & taskkill.exe /PID $process.Id /T /F | Out-Null
+            }
+            Remove-Item -LiteralPath $env:ALETHE_APP_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
+          }
