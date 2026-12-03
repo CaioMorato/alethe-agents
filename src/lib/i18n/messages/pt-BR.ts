@@ -216,7 +216,8 @@ export const ptBR: Record<MessageKey, string> = {
     'Apagar TODO o estado do app (projetos, scrollback, configs)? Não dá pra desfazer.',
   'menu.confirmFactoryReset':
     'Apagar TUDO — todos os perfis, contas, projetos, scrollback, configs e logs — pra o app abrir como uma instalação nova? Não dá pra desfazer. Exporte um backup antes se quiser guardar algo.',
-  'menu.confirmImport': 'Importar vai substituir o estado atual (projetos, scrollback). Continuar?',
+  'menu.confirmImport':
+    'Restaurar este backup em um novo perfil? Seu perfil atual será preservado.',
   'remote.tutorialTitle': 'Como usar',
   'remote.tutorialDesc': 'Desligado por padrão. Ninguém conecta até você fazer tudo isso aqui.',
   'remote.tutorialStep1':
@@ -487,7 +488,9 @@ export const ptBR: Record<MessageKey, string> = {
     'O controle remoto nunca liga sozinho. O Alethe só abre o listener LAN enquanto esta opção estiver ativa.',
   'remote.reachTitle': 'Alcance',
   'remote.reachDesc': 'Escolha de qual rede os dispositivos pareados podem alcançar este listener.',
-  'remote.reachLan': 'Rede local',
+  'remote.reachLan': 'Rede local (indisponível sem TLS)',
+  'remote.encryptedTransportRequired':
+    'O controle remoto exige uma conexão criptografada pelo Tailscale. O acesso HTTP pela rede local está desativado.',
   'remote.reachTailscale': 'Tailscale',
   'remote.reachTailscaleHint':
     'Dispositivos na sua tailnet podem parear mesmo fora do seu Wi-Fi. O tráfego é criptografado pelo WireGuard antes de sair desta máquina. Vale a partir da próxima vez que você ligar o controle remoto. Para uma camada extra de proteção, restrinja quais dispositivos da tailnet alcançam essa porta com uma ACL do Tailscale — veja docs/REMOTE_CONTROL_TAILSCALE.md.',
@@ -1109,6 +1112,10 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.pluginsStatusDisabled': 'Desativado',
   'prefs.pluginsToggleLabel': 'Ativar {name}',
   'prefs.pluginsActivationError': 'Falha ao ativar: {error}',
+  'prefs.pluginsSandboxNotice':
+    'Plugins externos com código usam a API 4 isolada. Os antigos precisam ser atualizados; os plugins integrados continuam funcionando.',
+  'prefs.pluginsSandboxUpgradeRequired':
+    'Este plugin precisa ser atualizado para a API 4 para executar em um frame isolado.',
   'prefs.pluginsCapabilitiesShow': 'O que ele pode fazer ({count})',
   'prefs.pluginsCapabilitiesNone': 'Ele não declara nada além de rodar.',
   'prefs.pluginsCapabilityTheme': 'Adicionar temas',

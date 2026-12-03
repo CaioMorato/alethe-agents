@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 pub(crate) use crate::provider_common::now_ms;
 
@@ -14,7 +14,7 @@ pub const DEFAULT_PROFILE_ID: &str = "default";
 
 const WEBVIEW_CACHE_DIR: &str = "EBWebView";
 
-/// Serializes read-modify-write of `profiles.json` (they share one temp file). Profile deletion runs
+/// Serializes read-modify-write of `profiles.json`. Profile deletion runs
 /// off the main thread, so it can overlap with switching, creating or renaming. Never held across a
 /// keychain call, and not taken by `ensure_profiles_index` (the lock is not re-entrant).
 static INDEX_LOCK: Mutex<()> = Mutex::new(());
@@ -57,9 +57,7 @@ pub struct ProfileSummary {
 }
 
 fn root_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_local_data_dir()
-        .map_err(|error| error.to_string())
+    crate::paths::root_data_dir(app)
 }
 
 fn profiles_root_dir(root: &Path) -> PathBuf {
@@ -123,12 +121,47 @@ pub fn parse_profiles_index(raw: &str) -> Result<ProfilesIndex, String> {
 }
 
 fn write_json_atomic(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    crate::backup_restore::write_json_atomic(path, content)
+}
+
+pub(crate) fn publish_restored_profile(
+    app: &AppHandle,
+    staged: &mut crate::backup_restore::StagedBackup,
+    name: Option<String>,
+) -> Result<ProfileMeta, String> {
+    let root = root_data_dir(app)?;
+    let id = nanoid::nanoid!(20);
+    staged.publish_to(&profile_dir(&root, &id))?;
+    let now = now_ms();
+    Ok(ProfileMeta {
+        id,
+        name: normalize_profile_name(name.as_deref()),
+        created_at_ms: now,
+        last_used_at_ms: now,
+    })
+}
+
+pub(crate) fn activate_restored_profile(
+    app: &AppHandle,
+    mut profile: ProfileMeta,
+) -> Result<ProfileMeta, String> {
+    let _index = index_lock();
+    let root = root_data_dir(app)?;
+    let mut index = ensure_profiles_index(app)?;
+    let base = profile.name.clone();
+    let mut suffix = 2;
+    while index
+        .profiles
+        .iter()
+        .any(|existing| existing.name.eq_ignore_ascii_case(&profile.name))
+    {
+        profile.name = format!("{base} ({suffix})");
+        suffix += 1;
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, content).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, path).map_err(|error| error.to_string())
+    index.active_profile_id = profile.id.clone();
+    index.profiles.push(profile.clone());
+    write_profiles_index(&root, &index)?;
+    Ok(profile)
 }
 
 fn profiles_state_from(index: &ProfilesIndex) -> ProfilesState {

@@ -454,6 +454,26 @@ export type PluginModule = {
   deactivate?: (context: PluginContext) => void | Promise<void>
 }
 
+/** External API 4: every host operation crosses a structured-clone RPC boundary. */
+export type SandboxContext = {
+  readonly id: string
+  readonly manifest: PluginManifest
+  call: <T = unknown>(method: string, ...args: unknown[]) => Promise<T>
+  subscribe: (
+    method: string,
+    args: unknown[],
+    handler: (value: unknown) => void,
+  ) => Promise<() => void>
+  dispose: (handle: number) => Promise<void>
+}
+
+export type SandboxPluginModule = {
+  activate?: (context: SandboxContext) => void | Promise<void>
+  deactivate?: (context: SandboxContext) => void | Promise<void>
+  views?: Record<string, ComponentType<{ context: SandboxContext; [key: string]: unknown }>>
+  commands?: Record<string, (context: SandboxContext) => void | Promise<void>>
+}
+
 export type PluginSource = 'bundled' | 'local'
 
 export type PluginRuntimeEntry = {

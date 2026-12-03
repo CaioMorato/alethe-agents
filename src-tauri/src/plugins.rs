@@ -9,7 +9,7 @@
 //! the user's choice survives an update.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;
@@ -29,7 +29,7 @@ pub enum PluginKind {
     Theme,
 }
 
-pub const PLUGIN_API_VERSION: u32 = 3;
+pub const PLUGIN_API_VERSION: u32 = 4;
 
 fn default_api_version() -> u32 {
     1
@@ -155,6 +155,23 @@ struct PluginState {
     disabled: BTreeSet<String>,
     #[serde(default)]
     enabled: BTreeSet<String>,
+    #[serde(default)]
+    approvals: BTreeMap<String, String>,
+}
+
+fn approved_in(root: &Path, state: &PluginState, id: &str) -> bool {
+    state.enabled.contains(id)
+        && !state.disabled.contains(id)
+        && crate::plugin_fingerprint::fingerprint(&root.join(id))
+            .ok()
+            .is_some_and(|actual| state.approvals.get(id) == Some(&actual))
+}
+
+pub(crate) fn approved_asset(app: &AppHandle, id: &str) -> bool {
+    validate_id(id).is_ok()
+        && plugins_root(app)
+            .ok()
+            .is_some_and(|root| approved_in(&root, &read_state(&root), id))
 }
 
 fn validate_id(id: &str) -> Result<(), String> {
@@ -211,8 +228,7 @@ fn list_in(root: &Path) -> Result<Vec<InstalledPlugin>, String> {
             if dir.file_name().and_then(|name| name.to_str()) != Some(manifest.id.as_str()) {
                 continue;
             }
-            let enabled =
-                state.enabled.contains(&manifest.id) && !state.disabled.contains(&manifest.id);
+            let enabled = approved_in(root, &state, &manifest.id);
             result.push(InstalledPlugin {
                 manifest,
                 enabled,
@@ -314,9 +330,18 @@ fn set_enabled_in(root: &Path, id: &str, enabled: bool) -> Result<(), String> {
     validate_id(id)?;
     let mut state = read_state(root);
     let changed = if enabled {
+        if root.join(id).is_dir() {
+            state.approvals.insert(
+                id.to_string(),
+                crate::plugin_fingerprint::fingerprint(&root.join(id))?,
+            );
+        }
         let removed = state.disabled.remove(id);
-        state.enabled.insert(id.to_string()) || removed
+        state.enabled.insert(id.to_string());
+        let _ = removed;
+        true
     } else {
+        state.approvals.remove(id);
         let removed = state.enabled.remove(id);
         state.disabled.insert(id.to_string()) || removed
     };
@@ -429,6 +454,31 @@ fn emit(event_type: &str, manifest_id: &str, data: serde_json::Value) {
 }
 
 // --- Commands ----------------------------------------------------------------
+
+/// Only the privileged host can reach this command. The plugin identity is bound
+/// to its MessagePort by the host, then the native side reads grants from disk.
+#[tauri::command]
+pub fn plugin_sandbox_authorize(
+    app: AppHandle,
+    id: String,
+    method: String,
+    args: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    validate_id(&id)?;
+    let root = plugins_root(&app)?;
+    let state = read_state(&root);
+    if !approved_in(&root, &state, &id) {
+        return Err("sandbox_plugin_disabled".into());
+    }
+    let manifest: PluginManifest = serde_json::from_str(
+        &std::fs::read_to_string(root.join(&id).join(MANIFEST_FILE)).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if manifest.id != id || manifest.api_version != 4 {
+        return Err("sandbox_invalid_manifest".into());
+    }
+    crate::plugin_sandbox_policy::authorize(&manifest.capabilities, &method, &args)
+}
 
 #[tauri::command]
 pub fn plugins_list(
@@ -902,6 +952,21 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(source.parent().unwrap());
+    }
+
+    #[test]
+    fn changing_approved_code_revokes_consent_until_enabled_again() {
+        let root = temp_root("changed-approval");
+        let source = temp_root("changed-approval-src").join("example.notes");
+        write_source_plugin(&source, IMPORTABLE);
+        import_dir_into(&root, &source).unwrap();
+        set_enabled_in(&root, "example.notes", true).unwrap();
+        fs::write(root.join("example.notes/main.js"), "changed code").unwrap();
+        assert!(!list_in(&root).unwrap()[0].enabled);
+        set_enabled_in(&root, "example.notes", true).unwrap();
+        assert!(list_in(&root).unwrap()[0].enabled);
+        let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(source.parent().unwrap());
     }
 

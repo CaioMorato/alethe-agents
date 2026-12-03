@@ -107,12 +107,22 @@ pub fn serve(
     app: &tauri::AppHandle,
     request: &tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
+    let csp = split_target(request.uri().host(), request.uri().path())
+        .filter(|(id, _)| validate_id(id).is_ok())
+        .map(|(id, _)| sandbox_csp(&id))
+        .unwrap_or_else(|| "default-src 'none'; sandbox".into());
     let build = |status: u16, body: Vec<u8>, content_type: &str| {
         tauri::http::Response::builder()
             .status(status)
             .header(tauri::http::header::CONTENT_TYPE, content_type)
-            // Plugin assets are local and per-plugin; nothing may embed them.
-            .header("Cross-Origin-Resource-Policy", "same-origin")
+            // Opaque-origin frames load their own scripts without CORS credentials.
+            .header("Cross-Origin-Resource-Policy", "cross-origin")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", csp.as_str())
+            .header(
+                "Permissions-Policy",
+                "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()",
+            )
             .header(tauri::http::header::CACHE_CONTROL, "no-store")
             .body(body)
             .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
@@ -123,6 +133,24 @@ pub fn serve(
         return build(400, Vec::new(), "text/plain");
     };
     let (plugin_id, request_path) = (plugin_id.as_str(), request_path.as_str());
+    if validate_id(plugin_id).is_err() {
+        return build(400, Vec::new(), "text/plain");
+    }
+    // Reserved bootstrap resources are always supplied by the host, never by the plugin.
+    if request_path == "__alethe_sandbox.html" {
+        return build(200, br#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script src="__alethe_sandbox.js"></script></body></html>"#.to_vec(), "text/html");
+    }
+    if request_path == "__alethe_sandbox.js" {
+        return build(
+            200,
+            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-sandbox.js")).to_vec(),
+            "text/javascript",
+        );
+    }
+
+    if !crate::plugins::approved_asset(app, plugin_id) {
+        return build(403, Vec::new(), "text/plain");
+    }
 
     let plugins_root = match crate::paths::profile_data_dir(app) {
         Ok(dir) => dir.join("plugins"),
@@ -148,6 +176,13 @@ pub fn serve(
             build(404, Vec::new(), "text/plain")
         }
     }
+}
+
+fn sandbox_csp(plugin_id: &str) -> String {
+    // 'self' alone is insufficient for a sandbox's opaque origin. Name only this
+    // plugin's custom-protocol origin and Windows path prefix explicitly.
+    let assets = format!("alethe-plugin://{plugin_id} http://alethe-plugin.localhost/{plugin_id}/");
+    format!("default-src 'none'; script-src {assets}; script-src-attr 'none'; style-src {assets} 'unsafe-inline'; img-src {assets} data:; font-src {assets}; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts")
 }
 
 pub fn resolve_plugin_asset(
@@ -205,6 +240,18 @@ pub fn asset_content_type(path: &Path) -> &'static str {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn sandbox_policy_excludes_ipc_parent_origin_and_other_plugin_paths() {
+        let csp = sandbox_csp("example.notes");
+        assert!(csp.contains("sandbox allow-scripts"));
+        assert!(!csp.contains("allow-same-origin"));
+        assert!(csp.contains("connect-src 'none'"));
+        assert!(csp.contains("worker-src 'none'"));
+        assert!(csp.contains("http://alethe-plugin.localhost/example.notes/"));
+        assert!(!csp.contains("http://tauri.localhost"));
+        assert!(!csp.contains("unsafe-eval"));
+    }
 
     fn fixture(tag: &str) -> (PathBuf, PathBuf) {
         let root =

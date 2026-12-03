@@ -99,7 +99,7 @@ pub(crate) fn local_ip() -> String {
 /// Tailscale hands out addresses only from the CGNAT range 100.64.0.0/10.
 /// Used to reject anything the CLI might print that isn't actually a tailnet
 /// address, so a misbehaving `tailscale` binary can never widen the bind.
-fn is_tailscale_range(ip: &str) -> bool {
+pub(super) fn is_tailscale_range(ip: &str) -> bool {
     ip.parse::<std::net::Ipv4Addr>()
         .map(|addr| {
             let octets = addr.octets();

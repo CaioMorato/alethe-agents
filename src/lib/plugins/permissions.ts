@@ -1,3 +1,5 @@
+import sandboxPolicy from './sandboxPolicy.json'
+
 /**
  * Capability matching for plugin manifests.
  *
@@ -30,39 +32,10 @@ export function grants(capabilities: readonly string[], request: string): boolea
 }
 
 /** Commands a plugin may never reach, whatever it declares. */
-const FORBIDDEN_COMMANDS = new Set([
-  'spawn_pty',
-  'write_pty',
-  'restart_pty',
-  'run_validation',
-  'plugin_install',
-  'plugin_uninstall',
-  'plugin_import_dir',
-  'plugin_set_enabled',
-  // Reachable only through `context.storage`, which binds the caller's own id.
-  // Left invokable, a plugin could read and overwrite another plugin's record.
-  'plugin_storage_read',
-  'plugin_storage_write',
-  // Opens a browser window; nothing a plugin needs, and a cheap way to nag.
-  'plugin_catalog_open',
-  'save_projects',
-  'write_text_file',
-  'delete_filesystem_entry',
-  'mcp_reveal_env',
-  // Replaces the remote 9router key in the OS keychain.
-  'router9_set_remote_key',
-  // Voice keys and servers are managed only in Preferences -> Voice.
-  'voice_provider_set_key',
-  'voice_provider_delete_key',
-  'voice_servers_save',
-  'voice_servers_delete',
-  // Reachable only through context.agents and context.voice, behind agent.approve.
-  'agent_permission_decide',
-  'voice_set_targets',
-  'remote_control_open_pairing',
-])
+const FORBIDDEN_COMMANDS = new Set(sandboxPolicy.forbiddenCommands)
 
 export function canInvoke(capabilities: readonly string[], command: string): boolean {
+  if (!/^[a-z][a-z0-9_]*$/.test(command)) return false
   if (FORBIDDEN_COMMANDS.has(command)) return false
   return grants(capabilities, `invoke:${command}`)
 }

@@ -68,7 +68,7 @@ export function RemoteControlSettingsFields({
               disabled={busy}
               ariaLabel={t('remote.reachTitle')}
               options={[
-                { value: 'lan', label: t('remote.reachLan') },
+                { value: 'lan', label: t('remote.reachLan'), disabled: true },
                 {
                   value: 'tailscale',
                   label: t('remote.reachTailscale'),
@@ -77,6 +77,7 @@ export function RemoteControlSettingsFields({
               ]}
             />
           </label>
+          <p className={styles.hint}>{t('remote.encryptedTransportRequired')}</p>
           <p className={styles.hint}>
             {tailscale?.available
               ? t('remote.reachTailscaleHint')

@@ -303,10 +303,10 @@ fn get_session_cost_inner(
                 .map_err(|e| format!("falha ao ler linha: {e}"))?
             {
                 let model_raw: String = row.get(0).unwrap_or_default();
-                let tokens_input: u64 = row.get(1).unwrap_or(0);
-                let tokens_output: u64 = row.get(2).unwrap_or(0);
-                let tokens_cache_read: u64 = row.get(3).unwrap_or(0);
-                let tokens_cache_write: u64 = row.get(4).unwrap_or(0);
+                let tokens_input: u64 = row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+                let tokens_output: u64 = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                let tokens_cache_read: u64 = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+                let tokens_cache_write: u64 = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
                 let cost: f64 = row.get(5).unwrap_or(0.0);
 
                 let model_name =
@@ -485,10 +485,10 @@ fn get_opencode_usage_summary_inner(hours: u32) -> Result<OpenCodeUsageSummary, 
     {
         let model_raw: String = row.get(0).unwrap_or_default();
         let cost: f64 = row.get(1).unwrap_or(0.0);
-        let tokens_input: u64 = row.get(2).unwrap_or(0);
-        let tokens_output: u64 = row.get(3).unwrap_or(0);
-        let tokens_cache_read: u64 = row.get(4).unwrap_or(0);
-        let tokens_cache_write: u64 = row.get(5).unwrap_or(0);
+        let tokens_input: u64 = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+        let tokens_output: u64 = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+        let tokens_cache_read: u64 = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+        let tokens_cache_write: u64 = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
 
         let model_name = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&model_raw) {
             v.get("id")

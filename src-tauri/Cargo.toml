@@ -46,7 +46,7 @@ tokio-tungstenite = "0.26"
 futures-util = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 which = "6"
-zip = "0.6"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 bzip2 = "0.4"
 flate2 = "1"
@@ -77,7 +77,7 @@ urlencoding = "2"
 dotenvy = "0.15"
 discord-rich-presence = "1.1.0"
 notify = "6"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 regex = "1"
 # toml_edit, not toml: it preserves comments, key order and formatting, which is
 # required to change one `[mcp_servers.*]` table inside a user's ~/.codex/config.toml
@@ -151,3 +151,10 @@ incremental = false
 lto = true
 opt-level = "s"
 strip = true
+
+# The upstream FFI build script still pins an unpatched ZIP extractor.
+[patch.crates-io]
+sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }
+
+# Backport gtk-rs-core#1343 without breaking GTK3/WebKit bindings on Linux.
+glib = { path = "vendor/glib" }

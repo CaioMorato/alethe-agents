@@ -106,3 +106,5 @@ export type {
 export function usePlugins(): readonly PluginRuntimeEntry[] {
   return useSyncExternalStore(subscribePlugins, getPluginEntries, getPluginEntries)
 }
+
+export type { SandboxContext, SandboxPluginModule } from './types'

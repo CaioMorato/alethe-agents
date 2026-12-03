@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
+#[cfg(test)]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -8,10 +10,11 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
-use zip::write::FileOptions;
+use zip::write::SimpleFileOptions as FileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::paths::{activity_stats_file_path, app_data_dir};
+use crate::backup_restore::{StagedBackup, MAX_ARCHIVE_BYTES};
+use crate::paths::app_data_dir;
 use crate::profiles::profile_data_dir_for_id;
 
 const MANIFEST_NAME: &str = "alethe-backup.json";
@@ -41,6 +44,7 @@ pub struct BackupReport {
 pub struct ImportReport {
     local_storage: BTreeMap<String, String>,
     profile_name: Option<String>,
+    profile_id: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -81,7 +85,14 @@ pub async fn export_backup(
     let dir = app_data_dir(&app)?;
     let index = crate::profiles::ensure_profiles_index(&app)?;
     let profile_name = profile_name_of(&index, &index.active_profile_id);
-    export_profile_dir(&app, dir, target_path, profile_name, extras.unwrap_or_default()).await
+    export_profile_dir(
+        &app,
+        dir,
+        target_path,
+        profile_name,
+        extras.unwrap_or_default(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -94,7 +105,14 @@ pub async fn export_profile_backup(
     let dir = profile_data_dir_for_id(&app, &profile_id)?;
     let index = crate::profiles::ensure_profiles_index(&app)?;
     let profile_name = profile_name_of(&index, &profile_id);
-    export_profile_dir(&app, dir, target_path, profile_name, extras.unwrap_or_default()).await
+    export_profile_dir(
+        &app,
+        dir,
+        target_path,
+        profile_name,
+        extras.unwrap_or_default(),
+    )
+    .await
 }
 
 fn profile_name_of(index: &crate::profiles::ProfilesIndex, profile_id: &str) -> Option<String> {
@@ -143,14 +161,18 @@ fn collect_remote_image_urls(value: &Value, urls: &mut BTreeSet<String>) {
         Value::Object(map) => {
             for (key, child) in map {
                 match child {
-                    Value::String(url) if IMAGE_FIELDS.contains(&key.as_str()) && is_remote(url) => {
+                    Value::String(url)
+                        if IMAGE_FIELDS.contains(&key.as_str()) && is_remote(url) =>
+                    {
                         urls.insert(url.clone());
                     }
                     _ => collect_remote_image_urls(child, urls),
                 }
             }
         }
-        Value::Array(items) => items.iter().for_each(|item| collect_remote_image_urls(item, urls)),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_remote_image_urls(item, urls)),
         _ => {}
     }
 }
@@ -226,7 +248,10 @@ fn embed_images(value: &mut Value, images: &HashMap<String, String>) -> usize {
                 _ => embed_images(child, images),
             })
             .sum(),
-        Value::Array(items) => items.iter_mut().map(|item| embed_images(item, images)).sum(),
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| embed_images(item, images))
+            .sum(),
         _ => 0,
     }
 }
@@ -294,7 +319,8 @@ fn export_backup_from_dir(
         skipped: report.skipped.clone(),
     };
     let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-    zip.start_file(MANIFEST_NAME, opts).map_err(|e| e.to_string())?;
+    zip.start_file(MANIFEST_NAME, opts)
+        .map_err(|e| e.to_string())?;
     zip.write_all(&manifest).map_err(|e| e.to_string())?;
 
     zip.finish().map_err(|e| e.to_string())?;
@@ -334,8 +360,16 @@ const DEVICE_BOUND_ROOTS: &[&str] = &[
 
 fn is_device_bound(components: &[String]) -> bool {
     match components {
-        [first, ..] if DEVICE_BOUND_ROOTS.iter().any(|root| first.eq_ignore_ascii_case(root)) => true,
-        [first, second, ..] => first.eq_ignore_ascii_case("mcp") && second.eq_ignore_ascii_case("backups"),
+        [first, ..]
+            if DEVICE_BOUND_ROOTS
+                .iter()
+                .any(|root| first.eq_ignore_ascii_case(root)) =>
+        {
+            true
+        }
+        [first, second, ..] => {
+            first.eq_ignore_ascii_case("mcp") && second.eq_ignore_ascii_case("backups")
+        }
         _ => false,
     }
 }
@@ -360,7 +394,8 @@ fn is_device_bound_entry(name: &str) -> bool {
 }
 
 fn is_manifest_entry(name: &str) -> bool {
-    name.trim_start_matches(['/', '\\']).eq_ignore_ascii_case(MANIFEST_NAME)
+    name.trim_start_matches(['/', '\\'])
+        .eq_ignore_ascii_case(MANIFEST_NAME)
 }
 
 fn is_excluded_from_backup(root: &Path, path: &Path) -> bool {
@@ -395,7 +430,9 @@ fn add_dir_to_zip<W: Write + io::Seek>(
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if dir != root => {
-            report.skipped.push(format!("{}/ ({error})", archive_name(root, dir)));
+            report
+                .skipped
+                .push(format!("{}/ ({error})", archive_name(root, dir)));
             return Ok(());
         }
         Err(error) => return Err(error.to_string()),
@@ -406,10 +443,22 @@ fn add_dir_to_zip<W: Write + io::Seek>(
         if is_excluded_from_backup(root, &path) {
             continue;
         }
+        // Windows junctions must not pull files from outside the selected profile.
+        if fs::symlink_metadata(&path)
+            .is_ok_and(|metadata| crate::backup_restore::is_link(&metadata))
+        {
+            report.skipped.push(format!(
+                "{} (link or reparse point)",
+                archive_name(root, &path)
+            ));
+            continue;
+        }
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
             Err(error) => {
-                report.skipped.push(format!("{} ({error})", archive_name(root, &path)));
+                report
+                    .skipped
+                    .push(format!("{} ({error})", archive_name(root, &path)));
                 continue;
             }
         };
@@ -446,14 +495,18 @@ fn add_dir_to_zip<W: Write + io::Seek>(
     Ok(())
 }
 
+#[cfg(test)]
 fn read_manifest<R: Read + io::Seek>(archive: &mut ZipArchive<R>) -> Option<BackupManifest> {
     let mut entry = archive.by_name(MANIFEST_NAME).ok()?;
+    if entry.size() > 1024 * 1024 {
+        return None;
+    }
     let mut content = String::new();
     entry.read_to_string(&mut content).ok()?;
     serde_json::from_str(&content).ok()
 }
 
-/// Replaces the active profile's state with the archive, then hands back what lives outside it.
+/// Restores into a new profile and activates it after publication, preserving the old profile.
 #[tauri::command]
 pub async fn import_backup(app: AppHandle, source_path: String) -> Result<ImportReport, String> {
     tokio::task::spawn_blocking(move || import_backup_inner(app, source_path))
@@ -466,76 +519,49 @@ fn import_backup_inner(app: AppHandle, source_path: String) -> Result<ImportRepo
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     let file = fs::File::open(&source_path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_ARCHIVE_BYTES {
+        return Err("backup_too_large".into());
+    }
     let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    if !archive
-        .file_names()
-        .any(|name| name.replace('\\', "/") == "projects.json")
-    {
-        return Err("backup_missing_projects".to_string());
-    }
-    let manifest = read_manifest(&mut archive);
-
-    // State that the backup does not carry must not survive the import.
-    let scrollback = dir.join("scrollback");
-    if scrollback.exists() {
-        fs::remove_dir_all(&scrollback).map_err(|e| e.to_string())?;
-    }
-    let activity_stats = activity_stats_file_path(&app)?;
-    if activity_stats.exists() {
-        fs::remove_file(activity_stats).map_err(|e| e.to_string())?;
-    }
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let entry_name = entry.name().to_string();
-
-        // Legacy WebView caches stay out, and no path may escape the profile directory.
-        if is_runtime_archive_entry(&entry_name)
-            || is_device_bound_entry(&entry_name)
-            || is_manifest_entry(&entry_name)
-            || Path::new(&entry_name).is_absolute()
-            || entry_name.contains("..")
-        {
-            continue;
-        }
-
-        let dest = dir.join(&entry_name);
-        if entry.is_dir() {
-            fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut out = fs::File::create(&dest).map_err(|e| e.to_string())?;
-        io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-        let _ = read_remaining(&mut entry);
-    }
-
-    crate::cloud_sync::reset_sync_state(&dir)?;
-
-    let profile_id = crate::profiles::ensure_profiles_index(&app)?.active_profile_id;
+    let mut staged = StagedBackup::extract(&mut archive, &dir, |name| {
+        is_runtime_archive_entry(name) || is_device_bound_entry(name) || is_manifest_entry(name)
+    })?;
+    let manifest = staged
+        .manifest
+        .as_deref()
+        .map(|body| -> Result<BackupManifest, String> {
+            let manifest: BackupManifest =
+                serde_json::from_slice(body).map_err(|_| "backup_invalid_manifest".to_string())?;
+            if manifest.format != MANIFEST_FORMAT {
+                return Err("backup_unsupported_format".into());
+            }
+            Ok(manifest)
+        })
+        .transpose()?;
+    let restored = crate::profiles::publish_restored_profile(
+        &app,
+        &mut staged,
+        manifest
+            .as_ref()
+            .and_then(|manifest| manifest.profile_name.clone()),
+    )?;
+    let restored_dir = dir
+        .parent()
+        .ok_or_else(|| "backup_unsafe_destination".to_string())?
+        .join(&restored.id);
     crate::spotify::migrate_profile_plaintext_files(
-        &dir,
-        &profile_id,
+        &restored_dir,
+        &restored.id,
         &crate::secure_store::OsSecretStore,
     )?;
-
-    let mut report = ImportReport::default();
-    if let Some(manifest) = manifest {
-        report.local_storage = manifest.local_storage;
-        if let Some(name) = manifest.profile_name.filter(|name| !name.trim().is_empty()) {
-            // A name another profile already uses keeps the current one.
-            if crate::profiles::rename_profile_state(&app, &profile_id, name.clone()).is_ok() {
-                report.profile_name = Some(name);
-            }
-        }
-    }
-    Ok(report)
-}
-
-fn read_remaining<R: Read>(r: &mut R) -> io::Result<u64> {
-    io::copy(r, &mut io::sink())
+    let restored = crate::profiles::activate_restored_profile(&app, restored)?;
+    Ok(ImportReport {
+        local_storage: manifest
+            .map(|manifest| manifest.local_storage)
+            .unwrap_or_default(),
+        profile_name: Some(restored.name),
+        profile_id: restored.id,
+    })
 }
 
 #[cfg(test)]
@@ -593,7 +619,10 @@ mod tests {
             "profile/cloud_sync.json",
             "profile/sync-state.json",
         ] {
-            assert!(is_device_bound_path(root, Path::new(excluded)), "{excluded}");
+            assert!(
+                is_device_bound_path(root, Path::new(excluded)),
+                "{excluded}"
+            );
         }
         for kept in [
             "profile/projects.json",
@@ -669,17 +698,33 @@ mod tests {
     fn linked_images_are_embedded_and_the_secret_still_dropped() {
         let content = r#"{"preferences":{"profileImageUrl":"https://img.example/me.jpg","spotifyClientSecret":"s"},"projects":[{"name":"A","iconUrl":"https://img.example/a.png"},{"name":"B","iconUrl":"https://gone.example/b.png"}]}"#;
         let images = HashMap::from([
-            ("https://img.example/me.jpg".to_string(), "data:image/jpeg;base64,ME".to_string()),
-            ("https://img.example/a.png".to_string(), "data:image/png;base64,AA".to_string()),
+            (
+                "https://img.example/me.jpg".to_string(),
+                "data:image/jpeg;base64,ME".to_string(),
+            ),
+            (
+                "https://img.example/a.png".to_string(),
+                "data:image/png;base64,AA".to_string(),
+            ),
         ]);
         let (prepared, embedded) = prepare_projects_for_backup(content, &images).expect("prepare");
         assert_eq!(embedded, 2);
         let value: serde_json::Value = serde_json::from_str(&prepared).expect("json");
-        assert_eq!(value["preferences"]["profileImageUrl"], "data:image/jpeg;base64,ME");
+        assert_eq!(
+            value["preferences"]["profileImageUrl"],
+            "data:image/jpeg;base64,ME"
+        );
         assert_eq!(value["projects"][0]["iconUrl"], "data:image/png;base64,AA");
-        assert_eq!(value["projects"][1]["iconUrl"], "https://gone.example/b.png");
+        assert_eq!(
+            value["projects"][1]["iconUrl"],
+            "https://gone.example/b.png"
+        );
         assert!(value["preferences"].get("spotifyClientSecret").is_none());
-        let keys: Vec<&String> = value["preferences"].as_object().expect("prefs").keys().collect();
+        let keys: Vec<&String> = value["preferences"]
+            .as_object()
+            .expect("prefs")
+            .keys()
+            .collect();
         assert_eq!(keys, ["profileImageUrl"]);
     }
 
@@ -723,14 +768,21 @@ mod tests {
         let file = fs::File::open(&archive_path).expect("archive");
         let mut archive = zip::ZipArchive::new(file).expect("zip");
         assert_eq!(
-            archive.file_names().filter(|name| *name == MANIFEST_NAME).count(),
+            archive
+                .file_names()
+                .filter_map(Result::ok)
+                .filter(|name| name == MANIFEST_NAME)
+                .count(),
             1
         );
         let manifest = read_manifest(&mut archive).expect("manifest");
         assert_eq!(manifest.format, 1);
         assert_eq!(manifest.app_version, "1.7.0");
         assert_eq!(manifest.profile_name.as_deref(), Some("Kc1t"));
-        assert_eq!(manifest.local_storage["promptHistory:pty-1"], "[\"npm test\"]");
+        assert_eq!(
+            manifest.local_storage["promptHistory:pty-1"],
+            "[\"npm test\"]"
+        );
         let projects = read_entry(&mut archive, "projects.json");
         assert!(projects.contains("data:image/jpeg;base64,ME"));
         assert!(projects.contains("\"uiTheme\": \"nord\""));

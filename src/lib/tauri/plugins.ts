@@ -81,6 +81,14 @@ export async function pluginSetEnabled(id: string, enabled: boolean): Promise<vo
   await invoke('plugin_set_enabled', { id, enabled })
 }
 
+export async function pluginSandboxAuthorize(
+  id: string,
+  method: string,
+  args: unknown[],
+): Promise<void> {
+  await invoke('plugin_sandbox_authorize', { id, method, args })
+}
+
 /**
  * Generic bridge for the plugin host. Every call is gated by the caller against
  * the plugin's declared capabilities before it reaches this function.

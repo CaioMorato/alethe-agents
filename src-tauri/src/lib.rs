@@ -2,12 +2,14 @@ mod activity_stats;
 mod agent_cost;
 mod agent_events;
 mod agent_library;
+mod agent_voice;
 mod ai_memory;
 mod ai_memory_hooks;
 mod antigravity_sessions;
 mod antigravity_usage;
 mod audio_out;
 mod backup;
+mod backup_restore;
 mod browser_pane;
 mod browser_session;
 mod cdp;
@@ -62,7 +64,9 @@ mod planning;
 mod planning_gate;
 mod plugin_assets;
 mod plugin_catalog;
+mod plugin_fingerprint;
 mod plugin_package;
+mod plugin_sandbox_policy;
 mod plugins;
 mod process_tree;
 mod profiles;
@@ -77,7 +81,6 @@ mod resources;
 mod router9;
 mod router9_remote;
 mod scheduler;
-mod agent_voice;
 mod secure_store;
 mod session_watcher;
 // The handoff it reports goes over D-Bus, which only the Linux build links (zbus).
@@ -85,12 +88,12 @@ mod session_watcher;
 mod single_instance_probe;
 mod skills;
 mod speech;
-mod speech_layout;
-mod speech_hub;
 mod speech_apple;
 mod speech_capture;
-mod speech_download;
 mod speech_cloud;
+mod speech_download;
+mod speech_hub;
+mod speech_layout;
 mod speech_vad;
 mod spotify;
 mod stats;
@@ -98,10 +101,10 @@ mod supervisor;
 mod telemetry;
 mod tts;
 mod tts_local;
-mod voice_providers;
-mod voice_servers;
 mod validation;
 mod voice_hud;
+mod voice_providers;
+mod voice_servers;
 mod webview_media;
 mod window_style;
 #[cfg(windows)]
@@ -176,6 +179,18 @@ pub fn run() {
     // Built once and handed to `build()` below: `generate_context!` embeds the
     // whole frontend bundle, so expanding it twice would duplicate it.
     let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    let context = {
+        let mut context = context;
+        if let Some(root) =
+            paths::isolated_e2e_root().expect("E2E requires an absolute disposable data root")
+        {
+            // This also confines the native WebView cache and localStorage, before any window exists.
+            context.config_mut().app.app_directories_override =
+                Some(tauri::utils::config::AppDirectoriesOverride::Root(root));
+        }
+        context
+    };
 
     if action == cli_launch::CliAction::Update {
         cli_launch::attach_parent_console();
@@ -345,10 +360,10 @@ pub fn run() {
             // Resource Manager (memory pressure, policy engine, task scheduler)
             resource_manager::start(app.handle().clone());
 
-
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            plugins::plugin_sandbox_authorize,
             agent_events::agent_hooks_settings_path,
             agent_events::codex_hooks_config_write,
             agent_events::codex_mcp_config_write,
@@ -751,7 +766,12 @@ pub fn run() {
         .expect("error while building alethe")
         .run(move |_app_handle, event| {
             // The hidden voice HUD must not keep the process alive once the main window closes.
-            if let tauri::RunEvent::WindowEvent { label, event: window_event, .. } = &event {
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: window_event,
+                ..
+            } = &event
+            {
                 if exits_with_window(label, window_event)
                     && !EXIT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
                 {
@@ -821,9 +841,18 @@ mod tests {
     #[test]
     fn only_destroying_the_main_window_exits() {
         assert!(exits_with_window("main", &tauri::WindowEvent::Destroyed));
-        assert!(!exits_with_window("voice-hud", &tauri::WindowEvent::Destroyed));
-        assert!(!exits_with_window("orchestration-x", &tauri::WindowEvent::Destroyed));
-        assert!(!exits_with_window("main", &tauri::WindowEvent::Focused(false)));
+        assert!(!exits_with_window(
+            "voice-hud",
+            &tauri::WindowEvent::Destroyed
+        ));
+        assert!(!exits_with_window(
+            "orchestration-x",
+            &tauri::WindowEvent::Destroyed
+        ));
+        assert!(!exits_with_window(
+            "main",
+            &tauri::WindowEvent::Focused(false)
+        ));
     }
 
     #[test]

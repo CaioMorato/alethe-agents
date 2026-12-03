@@ -212,7 +212,7 @@ export const en = {
   'menu.confirmFactoryReset':
     'Erase EVERYTHING — all profiles, accounts, projects, scrollback, settings and logs — so the app starts like a brand-new install? This cannot be undone. Export a backup first if you want to keep anything.',
   'menu.confirmImport':
-    'Importing will replace the current state (projects, scrollback). Continue?',
+    'Restore this backup into a new profile? Your current profile will be preserved.',
   'remote.tutorialTitle': 'How to use it',
   'remote.tutorialDesc': 'Off by default. Nobody can connect until you do all of this yourself.',
   'remote.tutorialStep1':
@@ -474,7 +474,9 @@ export const en = {
     'Remote control never starts on its own. Alethe only opens the LAN listener while this setting is on.',
   'remote.reachTitle': 'Reach',
   'remote.reachDesc': 'Choose which network paired devices can reach this listener from.',
-  'remote.reachLan': 'Local network',
+  'remote.reachLan': 'Local network (unavailable without TLS)',
+  'remote.encryptedTransportRequired':
+    'Remote control requires an encrypted Tailscale connection. Plain HTTP access over the local network is disabled.',
   'remote.reachTailscale': 'Tailscale',
   'remote.reachTailscaleHint':
     'Devices on your tailnet can pair even off your Wi-Fi. Traffic is encrypted by WireGuard before it leaves this machine. Applies the next time you turn remote control on. For an extra layer of protection, restrict which tailnet devices can reach this port with a Tailscale ACL — see docs/REMOTE_CONTROL_TAILSCALE.md.',
@@ -1085,6 +1087,10 @@ export const en = {
   'prefs.pluginsStatusDisabled': 'Disabled',
   'prefs.pluginsToggleLabel': 'Enable {name}',
   'prefs.pluginsActivationError': 'Failed to activate: {error}',
+  'prefs.pluginsSandboxNotice':
+    'External code plugins use isolated API 4. Older plugins need an update; bundled plugins keep working.',
+  'prefs.pluginsSandboxUpgradeRequired':
+    'This plugin needs an API 4 update to run in an isolated frame.',
   'prefs.pluginsCapabilitiesShow': 'What it can do ({count})',
   'prefs.pluginsCapabilitiesNone': 'It declares nothing beyond running.',
   'prefs.pluginsCapabilityTheme': 'Add themes',

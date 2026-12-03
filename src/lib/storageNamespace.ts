@@ -60,12 +60,15 @@ export function scopedStorageSnapshot(namespace: string = activeNamespace): Reco
   return entries
 }
 
-export function restoreScopedStorage(entries: Record<string, string>): number {
+export function restoreScopedStorage(
+  entries: Record<string, string>,
+  namespace = activeNamespace,
+): number {
   let restored = 0
   for (const [key, value] of Object.entries(entries)) {
     if (typeof value !== 'string') continue
     try {
-      writeScopedStorage(key, value)
+      localStorage.setItem(`${STORAGE_PREFIX}:${namespace}:${key}`, value)
       restored += 1
     } catch {
       // A full quota keeps what fits; the rest is local convenience state.

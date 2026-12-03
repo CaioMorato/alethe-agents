@@ -67,7 +67,16 @@ fn account(profile_id: &str, kind: SecretKind) -> String {
 }
 
 fn entry(profile_id: &str, kind: SecretKind) -> Result<keyring::Entry, SecureStoreError> {
-    keyring::Entry::new(SERVICE, &account(profile_id, kind))
+    let mut service = Cow::Borrowed(SERVICE);
+    #[cfg(debug_assertions)]
+    if std::env::var("ALETHE_E2E").as_deref() == Ok("1") {
+        use sha2::{Digest, Sha256};
+        let root = std::env::var_os("ALETHE_APP_DATA_DIR")
+            .ok_or(SecureStoreError::Unavailable("missing_test_root"))?;
+        let digest = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
+        service = Cow::Owned(format!("{SERVICE}.e2e.{}", &digest[..24]));
+    }
+    keyring::Entry::new(&service, &account(profile_id, kind))
         .map_err(|_| SecureStoreError::Unavailable("create_entry"))
 }
 

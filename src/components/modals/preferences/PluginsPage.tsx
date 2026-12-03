@@ -159,6 +159,7 @@ export function PluginsPage() {
         title={t('prefs.pluginsInstalledTitle')}
         description={t('prefs.pluginsInstalledDesc')}
       >
+        <p className={styles.emptyNote}>{t('prefs.pluginsSandboxNotice')}</p>
         {ordered.length === 0 ? (
           <div className={styles.emptyNote}>{t('prefs.pluginsEmpty')}</div>
         ) : (
@@ -190,7 +191,11 @@ export function PluginsPage() {
                       {entry.error ? (
                         <div className={styles.error}>
                           <CircleAlert size={13} />
-                          <span>{t('prefs.pluginsActivationError', { error: entry.error })}</span>
+                          <span>
+                            {entry.error.startsWith('sandbox_api_upgrade_required:')
+                              ? t('prefs.pluginsSandboxUpgradeRequired')
+                              : t('prefs.pluginsActivationError', { error: entry.error })}
+                          </span>
                         </div>
                       ) : null}
                     </div>

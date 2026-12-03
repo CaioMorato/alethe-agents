@@ -30,7 +30,7 @@
         "base-uri": ["'none'"],
         "form-action": ["'none'"],
         "frame-ancestors": ["'none'"],
-        "script-src": ["'self'", "alethe-plugin:", "http://alethe-plugin.localhost"],
+        "script-src": ["'self'"],
         "style-src": [
           "'self'",
           "'unsafe-inline'",
@@ -57,7 +57,14 @@
           "https://api.github.com"
         ],
         "worker-src": ["'none'"],
-        "frame-src": ["asset:", "http://asset.localhost", "http:", "https:"]
+        "frame-src": [
+          "asset:",
+          "http://asset.localhost",
+          "http:",
+          "https:",
+          "alethe-plugin:",
+          "http://alethe-plugin.localhost"
+        ]
       },
       "devCsp": null
     }
@@ -66,7 +73,7 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": "all",
-    "publisher": "Kauã Miguel",
+    "publisher": "Kau\u00e3 Miguel",
     "shortDescription": "Terminal multiplexer GUI",
     "longDescription": "Alethe is a Windows-first terminal multiplexer GUI: projects on the left, split-pane terminals on the right, with sub-tabs per pane.",
     "icon": [

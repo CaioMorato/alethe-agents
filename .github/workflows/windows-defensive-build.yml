@@ -1,0 +1,65 @@
+name: Windows defensive build
+
+on:
+  push:
+    branches: ['fix/security-hardening']
+    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-defensive-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'CaioMorato/alethe-agents'
+    runs-on: windows-2025
+    timeout-minutes: 80
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24.22.1'
+      - name: Verify and stage the Windows library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'alethe-verified-sherpa'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $asset = 'sherpa-onnx-v1.13.8-win-x64-static-MT-Release-lib.tar.bz2'
+          $file = Join-Path $dir $asset
+          Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$asset" -OutFile $file
+          if ((Get-Item -LiteralPath $file).Length -ne 123206268 -or
+              (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine '56ffcf3c454c1f14f7bc9887286cc8143e7e542dc632804e1c447d5f8d534eaf') {
+            throw 'Native archive integrity check failed.'
+          }
+          "SHERPA_ONNX_ARCHIVE_DIR=$dir" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'alethe-cargo')" >> $env:GITHUB_ENV
+      - name: Audit and install locked Node dependencies without lifecycle scripts
+        shell: pwsh
+        run: |
+          npm audit --package-lock-only --ignore-scripts --audit-level=low
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts
+      - name: Compile frontend
+        run: npm run build
+      - name: Compile locked Windows executable (Debug)
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+      - name: Report build scope
+        shell: pwsh
+        run: |
+          if (-not (Test-Path (Join-Path $env:CARGO_TARGET_DIR 'debug/alethe.exe'))) {
+            throw 'Expected executable not found.'
+          }
+          "Build commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "Compilation only. No application startup, WebView2 isolation certification, or installer was attempted." >> $env:GITHUB_STEP_SUMMARY

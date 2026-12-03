@@ -1,0 +1,13 @@
+.frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 160px;
+  border: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.frame[hidden] {
+  display: none;
+}

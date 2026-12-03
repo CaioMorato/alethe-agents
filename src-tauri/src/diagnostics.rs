@@ -817,11 +817,7 @@ pub fn reset_app_data(app: AppHandle) -> Result<(), String> {
 /// skipped; the caller should relaunch so nothing keeps them locked.
 #[tauri::command]
 pub fn wipe_all_app_data(app: AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    let root = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|error| error.to_string())?;
+    let root = crate::paths::root_data_dir(&app)?;
     if !root.exists() {
         return Ok(());
     }
@@ -856,7 +852,7 @@ pub fn open_logs_folder(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn export_logs(app: AppHandle, target_path: String) -> Result<(), String> {
     use std::io::Write;
-    use zip::write::FileOptions;
+    use zip::write::SimpleFileOptions as FileOptions;
     use zip::{CompressionMethod, ZipWriter};
 
     let dir = crate::logging::logs_dir(&app)?;

@@ -1,6 +1,11 @@
 dist
 node_modules
 src-tauri/target
+src-tauri/target-security
+e2e/__security_reports__
+src-tauri/generated
+src-tauri/vendor/glib
+src-tauri/vendor/sherpa-onnx-sys
 graphify-out
 package-lock.json
 *.md

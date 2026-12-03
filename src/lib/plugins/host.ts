@@ -367,16 +367,20 @@ async function activate(record: PluginRecord): Promise<void> {
   record.context = context
   try {
     const module = await record.loader()
+    if (record.context !== context || !record.enabled) return
     record.module = module
     await module.activate?.(context)
+    if (record.context !== context || !record.enabled) return
     record.active = true
     record.error = null
   } catch (error) {
     disposeContext(context)
-    record.context = null
-    record.module = null
-    record.active = false
-    record.error = error instanceof Error ? error.message : String(error)
+    if (record.context === context) {
+      record.context = null
+      record.module = null
+      record.active = false
+      record.error = error instanceof Error ? error.message : String(error)
+    }
     if (import.meta.env.DEV) console.error(`[Alethe][plugin:${record.manifest.id}]`, error)
   }
 }
@@ -393,17 +397,17 @@ function disposeContext(context: PluginContext) {
 }
 
 async function deactivate(record: PluginRecord): Promise<void> {
-  if (!record.active) return
   const { context, module } = record
+  record.context = null
+  record.module = null
+  record.active = false
+  record.activating = null
   try {
     if (context) await module?.deactivate?.(context)
   } catch (error) {
     if (import.meta.env.DEV) console.error(`[Alethe][plugin:${record.manifest.id}]`, error)
   }
   if (context) disposeContext(context)
-  record.context = null
-  record.module = null
-  record.active = false
 }
 
 /** Loads and activates a plugin on demand, coalescing concurrent callers. */
@@ -412,9 +416,10 @@ export async function ensureActivated(pluginId: string): Promise<void> {
   if (!record || !record.enabled || record.active) return
   if (record.activating) return record.activating
 
-  record.activating = activate(record).finally(() => {
-    record.activating = null
+  const activating = activate(record).finally(() => {
+    if (record.activating === activating) record.activating = null
   })
+  record.activating = activating
   await record.activating
   refresh()
 }
@@ -538,6 +543,12 @@ async function scanLocalPlugins(): Promise<PluginRecord[]> {
   for (const plugin of installed) {
     seen.add(plugin.id)
     if (records.get(plugin.id)?.source === 'bundled') continue
+    const existing = records.get(plugin.id)
+    if (existing && existing.enabled && !plugin.enabled) {
+      existing.enabled = false
+      await deactivate(existing)
+      undeclareContributions(existing)
+    }
     // A local plugin without an `entry` is manifest-only: its declarations
     // still apply, there is simply no code to run.
     const loader = plugin.entry ? () => loadLocalPlugin(plugin) : null

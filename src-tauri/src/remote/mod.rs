@@ -134,8 +134,17 @@ fn start_locked<F>(
 where
     F: Fn() -> bool,
 {
+    // HTTP and WebSocket have no TLS. Never expose session tokens or terminal
+    // contents to a plaintext LAN; the tailnet provides transport encryption.
+    if !hub.use_tailscale() {
+        return Err("Remote control requires Tailscale encryption in this build. Select Tailscale before enabling remote control.".into());
+    }
     hub.refresh_host();
     let host = hub.host();
+    // Validate the resolved address too: reach preferences may change concurrently.
+    if !util::is_tailscale_range(&host) {
+        return Err("Remote control requires an available Tailscale address.".into());
+    }
     if host.is_empty() {
         // `refresh_host` resolves to an empty host when Tailscale reach is
         // selected but no tailnet address is available.

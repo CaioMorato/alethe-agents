@@ -196,7 +196,7 @@ export const zhCN: Record<MessageKey, string> = {
   'menu.confirmReset': '清除所有应用状态（项目、回滚、设置）？此操作无法撤销。',
   'menu.confirmFactoryReset':
     '删除所有内容——所有资料、账户、项目、回滚、设置和日志——以便应用像全新安装一样启动？此操作无法撤销。如果想保留任何内容，请先导出备份。',
-  'menu.confirmImport': '导入将替换当前状态（项目、回滚）。继续吗？',
+  'menu.confirmImport': '将此备份恢复到新资料？当前资料将被保留。',
   'remote.tutorialTitle': '如何使用它',
   'remote.tutorialDesc': '默认关闭。在你自己完成所有这些之前，没人可以连接。',
   'remote.tutorialStep1':
@@ -439,7 +439,9 @@ export const zhCN: Record<MessageKey, string> = {
   'remote.startupNote': '遥控器从不会自动启动。只有在此设置开启时，Alethe 才会打开 LAN 监听器。',
   'remote.reachTitle': '达到',
   'remote.reachDesc': '选择配对设备可以从哪个网络访问此侦听器。',
-  'remote.reachLan': '本地网络',
+  'remote.reachLan': '本地网络（无 TLS 时不可用）',
+  'remote.encryptedTransportRequired':
+    '远程控制需要加密的 Tailscale 连接。已禁用本地网络上的明文 HTTP 访问。',
   'remote.reachTailscale': 'Tailscale',
   'remote.reachTailscaleHint':
     '您尾网中的设备即使在关闭 Wi-Fi 的情况下也可以配对。流量在离开此设备之前会通过 WireGuard 加密。在您下次开启远程控制时生效。为了额外的保护层，可以使用 Tailscale ACL 限制哪些尾网设备可以访问此端口——请参见 docs/REMOTE_CONTROL_TAILSCALE.md。',
@@ -949,6 +951,9 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.pluginsStatusDisabled': '已禁用',
   'prefs.pluginsToggleLabel': '启用 {name}',
   'prefs.pluginsActivationError': '激活失败：{error}',
+  'prefs.pluginsSandboxNotice':
+    '外部代码插件使用隔离的 API 4。旧插件需要更新；内置插件继续正常工作。',
+  'prefs.pluginsSandboxUpgradeRequired': '此插件需要更新到 API 4 才能在隔离框架中运行。',
   'prefs.pluginsCapabilitiesShow': '它能做什么 ({count})',
   'prefs.pluginsCapabilitiesNone': '它除了运行什么都没有声明。',
   'prefs.pluginsCapabilityTheme': '添加主题',

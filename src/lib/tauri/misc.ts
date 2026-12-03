@@ -210,6 +210,7 @@ export type BackupReport = {
 export type ImportReport = {
   localStorage: Record<string, string>
   profileName: string | null
+  profileId: string
 }
 
 export async function exportBackup(

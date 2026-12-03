@@ -28,7 +28,7 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   {
     // Plugin examples are plain scripts that run in the webview and reach Alethe via window.alethe.
-    files: ['docs/examples/**/*.js'],
+    files: ['docs/examples/**/*.js', 'e2e/fixtures/**/*.js'],
     languageOptions: { globals: { ...globals.browser } },
   },
   {

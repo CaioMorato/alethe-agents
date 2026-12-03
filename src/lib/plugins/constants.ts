@@ -1,1 +1,1 @@
-export const PLUGIN_API_VERSION = 3
+export const PLUGIN_API_VERSION = 4

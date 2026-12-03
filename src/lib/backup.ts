@@ -16,7 +16,7 @@ export async function exportProfileState(
 
 export async function importProfileState(sourcePath: string): Promise<void> {
   const report = await importBackup(sourcePath)
-  restoreScopedStorage(report.localStorage)
+  restoreScopedStorage(report.localStorage, report.profileId)
 }
 
 export function backupNotes(report: BackupReport, locale: Locale = getLocale()): string {

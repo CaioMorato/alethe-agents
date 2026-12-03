@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+include!("ipc_commands.rs");
 
 fn main() {
     // On macOS, link libghostty.a (the Ghostty engine) that `ghostty_bridge` uses to embed native
@@ -14,8 +15,34 @@ fn main() {
     link_apple_speech();
 
     stage_remote_page_assets();
+    stage_plugin_sandbox();
 
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(IPC_COMMANDS)),
+    )
+    .expect("build application ACL and assets")
+}
+
+fn stage_plugin_sandbox() {
+    let source = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("generated/plugin-sandbox.js");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let body = match std::fs::read(&source) {
+        Ok(body) => body,
+        Err(_) if std::env::var("PROFILE").as_deref() == Ok("release") => {
+            panic!("run npm run build:sandbox before building a release")
+        }
+        Err(_) => {
+            b"throw new Error('Plugin sandbox missing: run npm run build:sandbox and rebuild');"
+                .to_vec()
+        }
+    };
+    std::fs::write(
+        PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("plugin-sandbox.js"),
+        body,
+    )
+    .expect("stage sandbox runtime");
 }
 
 /// The remote-control web page serves xterm straight from `node_modules`, which only exists after
@@ -148,9 +175,13 @@ fn link_apple_speech() {
         .unwrap_or(false);
     if !has_swift {
         if std::env::var("PROFILE").as_deref() == Ok("release") {
-            panic!("a Swift toolchain is required for macOS release builds (Apple speech recognition)");
+            panic!(
+                "a Swift toolchain is required for macOS release builds (Apple speech recognition)"
+            );
         }
-        println!("cargo:warning=no Swift toolchain found: building without Apple speech recognition");
+        println!(
+            "cargo:warning=no Swift toolchain found: building without Apple speech recognition"
+        );
         return;
     }
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
@@ -165,7 +196,14 @@ fn link_apple_speech() {
     let scratch = out_dir.join("swift-build");
 
     let status = std::process::Command::new("swift")
-        .args(["build", "-c", config, "--package-path", "swift/AletheSpeech", "--triple"])
+        .args([
+            "build",
+            "-c",
+            config,
+            "--package-path",
+            "swift/AletheSpeech",
+            "--triple",
+        ])
         .arg(&triple)
         .arg("--scratch-path")
         .arg(&scratch)
