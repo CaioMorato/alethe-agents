@@ -30,6 +30,14 @@ function click(selector, label) {
   button.click()
   return true
 }
+function clickPreferenceCategory(label) {
+  const nodes = document.querySelectorAll('nav[aria-label="Preferences"] button strong')
+  const heading = [...nodes].find((e) => e.textContent.trim() === label)
+  const button = heading?.closest('button')
+  if (!button || button.disabled || !button.getClientRects().length) return false
+  button.click()
+  return true
+}
 const checked = () => document.querySelector(toggle)?.getAttribute('aria-checked')
 const frame = () => Boolean(document.querySelector(selector))
 const storage = async () => JSON.parse((await invoke('plugin_storage_read', { id })) || '{}')
@@ -62,7 +70,7 @@ async function run() {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     }
     await wait(() => click('button[aria-label="Preferences"]'), 'Preferences button')
-    await wait(() => click('nav[aria-label="Preferences"] button', 'Plugins'), 'Plugins page')
+    await wait(() => clickPreferenceCategory('Plugins'), 'Plugins page')
     stage = 'explicit plugin approval and own storage'
     await wait(() => checked() === 'false', 'fixture initially disabled')
     verify(click(toggle), 'Enable switch was not clickable')
