@@ -306,3 +306,9 @@ própria, e o uso comercial da marca Alethe exige permissão prévia por escrito
 - Mantenedor: [Kc1t](https://github.com/Kc1t)
 - Projeto: <https://github.com/Kc1t/alethe-agents>
 - Bugs e pedidos de feature: <https://github.com/Kc1t/alethe-agents/issues>
+
+### Integração opcional com OpenCode
+
+O Alethe não instala a integração global do OpenCode ao iniciar por padrão. Se quiser que o Alethe receba os eventos de atividade do OpenCode, inicie o Alethe com `ALETHE_ENABLE_OPENCODE_BRIDGE=1` no ambiente do processo. Com a integração desligada, o Alethe não grava o plugin nem aceita os eventos dessa integração.
+
+Se já existir um arquivo `alethe-bridge.js`, ele não será apagado nem substituído, mesmo com a integração ativada.

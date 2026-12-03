@@ -1392,6 +1392,10 @@ pub fn start_listener(app: AppHandle) {
 
             // The OpenCode bridge reports the session directory and working/idle state.
             if route == HookRoute::OpenCodeStatus {
+                if !crate::opencode_bridge::installation_enabled() {
+                    let _ = request.respond(tiny_http::Response::empty(403));
+                    continue;
+                }
                 match serde_json::from_str::<serde_json::Value>(&body) {
                     Ok(payload) => {
                         let _ = app.emit("opencode-bridge-status", &payload);

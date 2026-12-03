@@ -12,6 +12,7 @@
 // habilitado. O plugin reporta session.idle/tool.execute.before de volta pro
 // Alethe via HTTP local, reaproveitando o listener ja existente em
 
+use std::io::Write;
 use std::path::PathBuf;
 
 const PLUGIN_FILE_NAME: &str = "alethe-bridge.js";
@@ -60,7 +61,15 @@ fn plugin_dir() -> Option<PathBuf> {
     )
 }
 
+pub(crate) fn installation_enabled() -> bool {
+    std::env::var("ALETHE_ENABLE_OPENCODE_BRIDGE").as_deref() == Ok("1")
+}
+
 pub fn ensure_installed() {
+    if !installation_enabled() {
+        return;
+    }
+
     #[cfg(debug_assertions)]
     if !matches!(crate::paths::isolated_e2e_root(), Ok(None)) {
         return;
@@ -75,17 +84,14 @@ pub fn ensure_installed() {
         return;
     }
     let path = dir.join(PLUGIN_FILE_NAME);
-    let needs_write = match std::fs::read_to_string(&path) {
-        Ok(existing) => existing != PLUGIN_SOURCE,
-        Err(_) => true,
-    };
-    if !needs_write {
-        return;
-    }
-    if let Err(e) = std::fs::write(&path, PLUGIN_SOURCE) {
-        eprintln!("[opencode_bridge] falha ao escrever plugin em {path:?}: {e}");
-    } else {
-        eprintln!("[opencode_bridge] plugin instalado em {}", path.display());
+    // An existing local integration belongs to the user: never replace it.
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => match file.write_all(PLUGIN_SOURCE.as_bytes()) {
+            Ok(()) => eprintln!("[opencode_bridge] plugin instalado em {}", path.display()),
+            Err(error) => eprintln!("[opencode_bridge] falha ao escrever plugin em {path:?}: {error}"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => eprintln!("[opencode_bridge] falha ao criar plugin em {path:?}: {error}"),
     }
 }
 
