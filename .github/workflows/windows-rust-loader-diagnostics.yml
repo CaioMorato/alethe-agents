@@ -127,10 +127,10 @@ jobs:
           '@ | Set-Content -LiteralPath $runner -Encoding utf8
           $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER = "pwsh -NoLogo -NoProfile -NonInteractive -File $runner"
           $env:ALETHE_LOADER_VARIANT = 'original'
-          cargo test --locked --lib --manifest-path src-tauri/Cargo.toml -- --list
+          cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
           $original = $LASTEXITCODE
           $env:ALETHE_LOADER_VARIANT = 'matching-app-feature'
-          cargo test --locked --lib --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml -- --list
+          cargo test --locked --lib --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
           $matching = $LASTEXITCODE
           "Enumeration only; no test methods or installer were run. Original Cargo status: $original. With app feature: $matching." >> $env:GITHUB_STEP_SUMMARY
           Write-Host "DIAGNOSTIC_RESULT original=$original matching_app_feature=$matching"
