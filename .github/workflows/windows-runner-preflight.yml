@@ -11,7 +11,7 @@ jobs:
   runner:
     if: github.repository == 'CaioMorato/alethe-agents'
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - name: Verify x64 Windows and WebView2 Runtime
         shell: pwsh
@@ -33,3 +33,20 @@ jobs:
           if (-not $version) { throw 'Microsoft WebView2 Runtime was not detected.' }
           "WebView2 Runtime: $version" >> $env:GITHUB_STEP_SUMMARY
           "Preflight only. No repository checkout, application build, install, or launch." >> $env:GITHUB_STEP_SUMMARY
+      - name: Verify pinned Sherpa ONNX Windows archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'sherpa-onnx-v1.13.8-win-x64-static-MT-Release-lib.tar.bz2'
+          $sha256 = '56ffcf3c454c1f14f7bc9887286cc8143e7e542dc632804e1c447d5f8d534eaf'
+          $file = Join-Path $env:RUNNER_TEMP $asset
+          try {
+            Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$asset" -OutFile $file
+            if ((Get-Item -LiteralPath $file).Length -ne 123206268) { throw 'Unexpected archive length.' }
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $sha256) {
+              throw 'Native archive SHA-256 mismatch.'
+            }
+            "Verified SHA-256: $sha256. Archive was not extracted or executed." >> $env:GITHUB_STEP_SUMMARY
+          } finally {
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+          }
