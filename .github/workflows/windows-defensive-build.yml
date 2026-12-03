@@ -3,7 +3,7 @@ name: Windows defensive build
 on:
   push:
     branches: ['fix/security-hardening']
-    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs']
+    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs', 'e2e/permission-smoke.wdio.conf.ts', 'e2e/specs/plugin-permission-smoke.spec.ts', 'e2e/fixtures/permission-smoke/**', 'e2e/support/nativeDriver.ts']
 
 permissions:
   contents: read
@@ -110,3 +110,42 @@ jobs:
             }
             Remove-NetFirewallRule -Group $ruleGroup -ErrorAction SilentlyContinue
           }
+      - name: Install the pinned Tauri driver and verify the Microsoft driver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'alethe-windows-driver'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client",
+            "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client"
+          )
+          $version = $keys |
+            ForEach-Object { if (Test-Path $_) { Get-ItemPropertyValue -Path $_ -Name pv -ErrorAction SilentlyContinue } } |
+            Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -ne '0.0.0.0' } |
+            Select-Object -First 1
+          if (-not $version) { throw 'No valid Microsoft WebView2 Runtime version found.' }
+          $zip = Join-Path $dir 'edgedriver.zip'
+          Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $driver = Join-Path $dir 'msedgedriver.exe'
+          $signature = Get-AuthenticodeSignature -FilePath $driver
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw 'The downloaded Edge driver did not have a valid Microsoft Authenticode signature.'
+          }
+          $driverVersion = & $driver --version
+          if ($LASTEXITCODE -ne 0 -or $driverVersion -notmatch [regex]::Escape($version)) { throw 'Driver version did not match WebView2.' }
+          cargo install tauri-driver --locked --version 2.2.0 --root $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir >> $env:GITHUB_PATH
+          "ALETHE_TAURI_DRIVER=$(Join-Path $dir 'bin\tauri-driver.exe')" >> $env:GITHUB_ENV
+      - name: Verify ordinary plugin permissions and revocation on Windows WebView2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npx --no-install wdio run e2e/permission-smoke.wdio.conf.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'Plugin smoke passed: own storage and declared ping, no undeclared workspace access, and revocation on disable.' >> $env:GITHUB_STEP_SUMMARY
+          'Scope: ordinary permission flow only, not full sandbox assurance or installer validation.' >> $env:GITHUB_STEP_SUMMARY
