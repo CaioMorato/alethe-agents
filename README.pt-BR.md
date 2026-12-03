@@ -312,3 +312,10 @@ própria, e o uso comercial da marca Alethe exige permissão prévia por escrito
 O Alethe não instala a integração global do OpenCode ao iniciar por padrão. Se quiser que o Alethe receba os eventos de atividade do OpenCode, inicie o Alethe com `ALETHE_ENABLE_OPENCODE_BRIDGE=1` no ambiente do processo. Com a integração desligada, o Alethe não grava o plugin nem aceita os eventos dessa integração.
 
 Se já existir um arquivo `alethe-bridge.js`, ele não será apagado nem substituído, mesmo com a integração ativada.
+
+### Atualizações do fork
+
+As atualizações automáticas, o comando `alethe update` e a instalação de versões
+anteriores pelo Alethe ficam desativados neste fork. Use apenas um instalador
+do commit revisado, com SHA-256 conferido antes de executar. O instalador não
+baixa o WebView2: o Microsoft Edge WebView2 Runtime deve estar presente.

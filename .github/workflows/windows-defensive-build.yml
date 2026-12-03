@@ -3,7 +3,7 @@ name: Windows defensive build
 on:
   push:
     branches: ['fix/security-hardening']
-    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs', 'e2e/permission-smoke.wdio.conf.ts', 'e2e/specs/plugin-permission-smoke.spec.ts', 'e2e/fixtures/permission-smoke/**', 'e2e/support/nativeDriver.ts', 'scripts/check-plugin-permissions-ci.mjs', 'scripts/permission-ci-app.ts']
+    paths: ['.github/workflows/windows-defensive-build.yml', 'src-tauri/**', 'src/**', 'package*.json', 'scripts/build-plugin-sandbox.mjs', 'e2e/permission-smoke.wdio.conf.ts', 'e2e/specs/plugin-permission-smoke.spec.ts', 'e2e/fixtures/permission-smoke/**', 'e2e/support/nativeDriver.ts', 'scripts/check-plugin-permissions-ci.mjs', 'scripts/permission-ci-app.ts', 'scripts/verify-windows-installer.ps1']
 
 permissions:
   contents: read
@@ -112,7 +112,14 @@ jobs:
             }
             Remove-NetFirewallRule -Group $ruleGroup -ErrorAction SilentlyContinue
           }
-      - name: Build and run in-app Windows WebView2 permission checks
+      - name: Run locked Rust library tests and update-policy unit tests
+        shell: pwsh
+        run: |
+          cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- src/lib/updater.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and run in-app Windows WebView2 permission checks (Release)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -140,11 +147,29 @@ jobs:
           try {
             Copy-Item -LiteralPath 'scripts/permission-ci-app.ts' -Destination 'src/permission-ci-boot.ts'
             Add-Content -Encoding utf8NoBOM -LiteralPath 'src/main.tsx' -Value "import './permission-ci-boot'"
+            $source = Get-Content -LiteralPath 'src-tauri/src/lib.rs' -Raw
+            $point = '    if action == cli_launch::CliAction::Update {'
+            if ([regex]::Matches($source, [regex]::Escape($point)).Count -ne 1) { throw 'Release test profile insertion failed.' }
+            $injection = @'
+          #[cfg(not(debug_assertions))]
+          let context = {
+              let mut context = context;
+              let root = std::path::PathBuf::from(env!("ALETHE_CI_RELEASE_PROFILE"));
+              assert!(root.is_absolute());
+              context.config_mut().app.app_directories_override =
+                  Some(tauri::utils::config::AppDirectoriesOverride::Root(root));
+              context
+          };
+
+          '@
+            $source = $source.Replace($point, $injection + "`n" + $point)
+            Set-Content -Encoding utf8NoBOM -LiteralPath 'src-tauri/src/lib.rs' -Value $source
+            $env:ALETHE_CI_RELEASE_PROFILE = $env:ALETHE_APP_DATA_DIR
             npm run build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+            cargo build --release --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $exe = Join-Path $env:CARGO_TARGET_DIR 'debug/alethe.exe'
+            $exe = Join-Path $env:CARGO_TARGET_DIR 'release/alethe.exe'
             $stdout = Join-Path $env:ALETHE_APP_DATA_DIR 'application.stdout.txt'
             $stderr = Join-Path $env:ALETHE_APP_DATA_DIR 'application.stderr.txt'
             $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -165,87 +190,36 @@ jobs:
             $expected = @('own-storage-and-declared-ping','undeclared-workspace-denied','frame-removed-and-writes-revoked')
             if (@($report.passed).Count -ne 3 -or (Compare-Object $expected @($report.passed) -CaseSensitive)) { throw 'Expected all three permission checks.' }
             'Passed all three scoped plugin permission checks in the real Windows WebView2.' >> $env:GITHUB_STEP_SUMMARY
-            'CI-only instrumented Debug build; no installer or Release assurance.' >> $env:GITHUB_STEP_SUMMARY
+            'CI-only instrumented Release build. The installer is built from a clean checkout in the following step.' >> $env:GITHUB_STEP_SUMMARY
           } finally {
             if ($process -and -not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
             Remove-Item -LiteralPath 'src/permission-ci-boot.ts' -Force -ErrorAction SilentlyContinue
-            git restore -- src/main.tsx
+            git restore -- src/main.tsx src-tauri/src/lib.rs
+            Remove-Item Env:ALETHE_CI_RELEASE_PROFILE -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $env:ALETHE_APP_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
           }
-      - name: Compile clean Windows Release without the CI probe
+      - name: Build clean Windows NSIS installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (Test-Path -LiteralPath 'src/permission-ci-boot.ts') { throw 'The Debug-only probe is still present.' }
-          git diff --exit-code -- src/main.tsx
+          if (Test-Path -LiteralPath 'src/permission-ci-boot.ts') { throw 'CI probe was not removed.' }
+          if (Test-Path Env:ALETHE_CI_RELEASE_PROFILE) { throw 'CI profile leaked across steps.' }
+          git diff --exit-code -- src/main.tsx src-tauri/src/lib.rs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
+          cargo clean --release -p alethe --manifest-path src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $probe = Get-ChildItem -Path 'dist' -Recurse -Filter '*.js' |
-            Select-String -Pattern 'CI permission test failed before evidence could be recorded' -SimpleMatch -List
-          if ($probe) { throw 'CI probe was found in the Release frontend.' }
-          cargo build --release --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+          npm run tauri -- build --bundles nsis -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Launch clean Release and verify OpenCode is off by default
+          if (Get-ChildItem -Path 'dist' -Recurse -Filter '*.js' | Select-String -Pattern 'CI permission test failed before evidence could be recorded' -SimpleMatch -List) {
+            throw 'The Release bundle contains the CI-only probe.'
+          }
+      - name: Verify install, installed app, local update policy and uninstall
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $env:CARGO_TARGET_DIR 'release\alethe.exe'
-          if (-not (Test-Path -LiteralPath $exe)) { throw 'The clean Release executable is missing.' }
-          $homeDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-          if (-not $homeDir) { throw 'No runner home directory.' }
-          $bridge = Join-Path $homeDir '.config\opencode\plugin\alethe-bridge.js'
-          if (Test-Path -LiteralPath $bridge) { throw 'Unexpected existing bridge on a fresh runner; cannot prove default behavior.' }
-          $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)
-          $webviews = @(foreach ($root in $roots) {
-            if ($root) { Get-ChildItem -Path (Join-Path $root 'Microsoft\EdgeWebView\Application\*\msedgewebview2.exe') -File -ErrorAction SilentlyContinue }
-          }) | Select-Object -ExpandProperty FullName -Unique
-          if (-not $webviews) { throw 'No installed WebView2 runtime executable found.' }
-          $rule = 'AletheReleaseSmoke-' + [guid]::NewGuid()
-          function Confirm-ReleaseWindow {
-            $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP ('alethe-release-webview-' + [guid]::NewGuid())
-            $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
-            try {
-              $deadline = [DateTime]::UtcNow.AddSeconds(60)
-              do {
-                Start-Sleep -Seconds 2
-                $p.Refresh()
-                if ($p.HasExited) { throw "Release closed before the GUI check (exit $($p.ExitCode))." }
-                $child = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe' AND ParentProcessId = $($p.Id)"
-                if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.Responding -and $child) { return }
-              } while ([DateTime]::UtcNow -lt $deadline)
-              throw 'The Release window and WebView2 process were not both verified.'
-            } finally {
-              if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F | Out-Null }
-              Remove-Item -LiteralPath $env:WEBVIEW2_USER_DATA_FOLDER -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
-          $ownsCanary = $false
-          try {
-            foreach ($program in (@($exe) + @($webviews))) {
-              New-NetFirewallRule -DisplayName $rule -Group $rule -Direction Outbound -Action Block -Program $program -Profile Any | Out-Null
-            }
-            $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group $rule | Where-Object { $_.Action -eq 'Block' -and $_.Enabled -eq 'True' })
-            if ($active.Count -ne (1 + @($webviews).Count)) { throw 'Expected outbound blocking is not active.' }
-            Remove-Item Env:ALETHE_ENABLE_OPENCODE_BRIDGE -ErrorAction SilentlyContinue
-            Confirm-ReleaseWindow
-            if (Test-Path -LiteralPath $bridge) { throw 'Default Release wrote the global OpenCode bridge.' }
-
-            New-Item -ItemType Directory -Path (Split-Path -Parent $bridge) -Force | Out-Null
-            New-Item -ItemType File -Path $bridge -Value '// synthetic existing integration; not executed' | Out-Null
-            $ownsCanary = $true
-            $before = (Get-FileHash -LiteralPath $bridge -Algorithm SHA256).Hash
-            $env:ALETHE_ENABLE_OPENCODE_BRIDGE = '1'
-            Confirm-ReleaseWindow
-            $after = (Get-FileHash -LiteralPath $bridge -Algorithm SHA256).Hash
-            if ($before -ne $after) { throw 'Opt-in modified the existing OpenCode file.' }
-            $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-            Write-Output "OpenCode default: no file. Opt-in: existing file unchanged. Release SHA-256: $sha"
-            "Release commit $env:GITHUB_SHA. Executable SHA-256: $sha" >> $env:GITHUB_STEP_SUMMARY
-            'Release launched with WebView2. OpenCode disabled by default; opt-in preserved an existing file.' >> $env:GITHUB_STEP_SUMMARY
-            'No installer was generated or published.' >> $env:GITHUB_STEP_SUMMARY
-          } finally {
-            Remove-Item Env:ALETHE_ENABLE_OPENCODE_BRIDGE -ErrorAction SilentlyContinue
-            if ($ownsCanary) { Remove-Item -LiteralPath $bridge -Force -ErrorAction SilentlyContinue }
-            Remove-NetFirewallRule -Group $rule -ErrorAction SilentlyContinue
-          }
+        run: ./scripts/verify-windows-installer.ps1
+      - name: Publish only the verified installer and provenance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: alethe-windows-x64-verified-installer
+          path: verified-windows/
+          if-no-files-found: error
+          retention-days: 14

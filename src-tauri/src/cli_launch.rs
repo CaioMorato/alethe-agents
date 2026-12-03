@@ -142,62 +142,10 @@ pub fn write_cli_exit(exit: &CliExit) {
     }
 }
 
-pub fn run_cli_update(mut context: tauri::Context<tauri::Wry>) -> CliExit {
-    use tauri_plugin_updater::UpdaterExt;
-
-    context.config_mut().app.windows.clear();
-    let result = (|| -> Result<CliUpdateReport, String> {
-        let app = tauri::Builder::default()
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(context)
-            .map_err(|err| err.to_string())?;
-
-        tauri::async_runtime::block_on(async {
-            let updater = app
-                .updater_builder()
-                .build()
-                .map_err(|err| err.to_string())?;
-            let Some(update) = updater.check().await.map_err(|err| err.to_string())? else {
-                return Ok(CliUpdateReport::UpToDate {
-                    current_version: env!("CARGO_PKG_VERSION").to_string(),
-                });
-            };
-
-            let from_version = update.current_version.clone();
-            let to_version = update.version.clone();
-            // The installer closes a running Alethe, and every terminal open in it.
-            if another_instance_running() {
-                return Ok(CliUpdateReport::BlockedByRunningApp {
-                    available_version: to_version,
-                });
-            }
-            let bytes = update
-                .download(|_, _| {}, || {})
-                .await
-                .map_err(|err| err.to_string())?;
-
-            // On Windows, `install` launches the installer and exits this process, so this is the
-            // last message printed there; macOS and Linux go on to report the finished update.
-            write_cli_exit(&CliExit {
-                code: 0,
-                stdout: format_install_start(&from_version, &to_version),
-                stderr: String::new(),
-            });
-
-            let report = CliUpdateReport::Updated {
-                from_version,
-                to_version,
-            };
-            update
-                .restart_after_install(false)
-                .install(bytes)
-                .map_err(|err| err.to_string())?;
-
-            Ok(report)
-        })
-    })();
-
-    format_update_outcome(result)
+pub fn run_cli_update(_context: tauri::Context<tauri::Wry>) -> CliExit {
+    format_update_outcome(Err(
+        "Updates are disabled for this hardened build. Use a separately verified installer.".into(),
+    ))
 }
 
 pub fn format_install_start(from_version: &str, to_version: &str) -> String {

@@ -33,7 +33,7 @@ import {
   releasePageUrl,
 } from '../../../lib/releases'
 import { openDataFolder, openInBrowser, openLogsFolder } from '../../../lib/tauri/filesystem'
-import { checkForUpdate, installPendingUpdate, installRelease } from '../../../lib/updater'
+import { UPDATE_CHANNEL_ENABLED, checkForUpdate, installPendingUpdate, installRelease } from '../../../lib/updater'
 import { useUiStore } from '../../../stores/uiStore'
 import controls from '../controls.module.css'
 import styles from '../PreferencesModal.module.css'
@@ -77,8 +77,12 @@ export function AboutPage() {
     <>
       <VersionSection version={version} />
       <CreatorSection />
-      <UpdatesSection version={version} />
-      <OlderVersionsSection version={version} />
+      {UPDATE_CHANNEL_ENABLED ? (
+        <>
+          <UpdatesSection version={version} />
+          <OlderVersionsSection version={version} />
+        </>
+      ) : null}
       <ContributeSection />
       <InfoSection />
     </>
